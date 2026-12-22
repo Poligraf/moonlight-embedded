@@ -205,6 +205,7 @@ AUDIO_RENDERER_CALLBACKS* platform_get_audio(enum platform system, char* audio_d
     #ifdef __FreeBSD__
     return &audio_callbacks_oss;
     #endif
+    break;
   }
   return NULL;
 }

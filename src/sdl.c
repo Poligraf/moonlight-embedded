@@ -22,6 +22,9 @@
 #include "sdl.h"
 #include "input/sdl.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+
 #include <Limelight.h>
 
 static bool done;
@@ -50,11 +53,25 @@ void sdl_init(int width, int height, bool fullscreen) {
     exit(1);
   }
 
+#ifdef PANDORY
+  /* Pandora DX: the Mali-400 does YUV->RGB in the GLES2 shader of SDL's renderer; no vsync wait */
+  SDL_SetHint(SDL_HINT_RENDER_DRIVER, "opengles2");
+  SDL_SetHint(SDL_HINT_RENDER_SCALE_QUALITY, "linear");
+  renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+#else
   renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED | SDL_RENDERER_PRESENTVSYNC);
+#endif
   if (!renderer) {
     printf("SDL_CreateRenderer failed: %s\n", SDL_GetError());
     exit(1);
   }
+#ifdef PANDORY
+  {
+    SDL_RendererInfo ri;
+    if (SDL_GetRendererInfo(renderer, &ri) == 0)
+      fprintf(stderr, "[pandory] video driver=%s renderer=%s window=%dx%d\n", SDL_GetCurrentVideoDriver(), ri.name, width, height);
+  }
+#endif
 
   bmp = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_YV12, SDL_TEXTUREACCESS_STREAMING, width, height);
   if (!bmp) {
@@ -69,12 +86,44 @@ void sdl_init(int width, int height, bool fullscreen) {
   }
 }
 
+#ifdef PANDORY
+/* profile line (MOONLIGHT_PROFILE=1): frames shown / skipped and the render time, every 5 s */
+static int prof_on = -1;
+static Uint32 prof_t0;
+static int prof_shown, prof_skipped;
+static Uint64 prof_render_us;
+extern volatile long long pandory_dec_us, pandory_dec_max_us; extern volatile int pandory_dec_n;
+static void pandory_profile(bool shown, Uint64 render_us) {
+  if (prof_on < 0) { prof_on = getenv("MOONLIGHT_PROFILE") != NULL; prof_t0 = SDL_GetTicks(); }
+  if (!prof_on) return;
+  if (shown) { prof_shown++; prof_render_us += render_us; } else prof_skipped++;
+  Uint32 now = SDL_GetTicks();
+  if (now - prof_t0 >= 5000) {
+    int dn = pandory_dec_n; long long dus = pandory_dec_us, dmax = pandory_dec_max_us;
+    pandory_dec_n = 0; pandory_dec_us = 0; pandory_dec_max_us = 0;
+    fprintf(stderr, "[profile] shown=%.1f fps skipped=%d render=%.1f ms/frame | decoded=%.1f/s decode avg=%.1f max=%.1f ms\n",
+            prof_shown * 1000.0 / (now - prof_t0), prof_skipped, prof_shown ? prof_render_us / 1000.0 / prof_shown : 0.0,
+            dn * 1000.0 / (now - prof_t0), dn ? dus / 1000.0 / dn : 0.0, dmax / 1000.0);
+    prof_t0 = now; prof_shown = prof_skipped = 0; prof_render_us = 0;
+  }
+}
+#endif
+
 void sdl_loop() {
   SDL_Event event;
 
   SDL_SetRelativeMouseMode(SDL_TRUE);
 
-  while(!done && SDL_WaitEvent(&event)) {
+  while(!done) {
+#ifdef PANDORY
+    if (!SDL_WaitEventTimeout(&event, 30)) {
+      if (sdlinput_pandory_tick()) { fprintf(stderr, "[pandory] 1+2 held: leaving the stream\n"); done = true; }
+      continue;
+    }
+    if (sdlinput_pandory_tick()) { fprintf(stderr, "[pandory] 1+2 held: leaving the stream\n"); done = true; }
+#else
+    if (!SDL_WaitEvent(&event)) break;
+#endif
     switch (sdlinput_handle_event(window, &event)) {
     case SDL_QUIT_APPLICATION:
       done = true;
@@ -98,14 +147,23 @@ void sdl_loop() {
         if (event.user.code == SDL_CODE_FRAME) {
           if (++sdlCurrentFrame <= sdlNextFrame - SDL_BUFFER_FRAMES) {
             //Skip frame
+#ifdef PANDORY
+            pandory_profile(false, 0);
+#endif
           } else if (SDL_LockMutex(mutex) == 0) {
             Uint8** data = ((Uint8**) event.user.data1);
             int* linesize = ((int*) event.user.data2);
             SDL_UpdateYUVTexture(bmp, NULL, data[0], linesize[0], data[1], linesize[1], data[2], linesize[2]);
             SDL_UnlockMutex(mutex);
+#ifdef PANDORY
+            Uint64 t_us = SDL_GetPerformanceCounter();
+#endif
             SDL_RenderClear(renderer);
             SDL_RenderCopy(renderer, bmp, NULL, NULL);
             SDL_RenderPresent(renderer);
+#ifdef PANDORY
+            pandory_profile(true, (SDL_GetPerformanceCounter() - t_us) * 1000000ULL / SDL_GetPerformanceFrequency());
+#endif
           } else
             fprintf(stderr, "Couldn't lock mutex\n");
         }

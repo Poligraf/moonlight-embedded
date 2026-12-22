@@ -20,6 +20,10 @@
 #include "sdl.h"
 #include "../sdl.h"
 
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 #include <Limelight.h>
 
 #define ACTION_MODIFIERS (MODIFIER_SHIFT|MODIFIER_ALT|MODIFIER_CTRL)
@@ -58,6 +62,9 @@ typedef struct _GAMEPAD_STATE {
 #define MAX_GAMEPADS 16
 
 static GAMEPAD_STATE gamepads[MAX_GAMEPADS];
+#ifdef PANDORY
+static void pandory_init(void);
+#endif
 
 static int activeGamepadMask = 0;
 
@@ -390,7 +397,7 @@ static void add_gamepad(int joystick_index) {
 
 #if !SDL_VERSION_ATLEAST(2, 0, 9)
   state->haptic = SDL_HapticOpenFromJoystick(joystick);
-  if (haptic && (SDL_HapticQuery(state->haptic) & SDL_HAPTIC_LEFTRIGHT) == 0) {
+  if (state->haptic && (SDL_HapticQuery(state->haptic) & SDL_HAPTIC_LEFTRIGHT) == 0) {
     SDL_HapticClose(state->haptic);
     state->haptic = NULL;
   }
@@ -431,6 +438,9 @@ static void remove_gamepad(SDL_JoystickID sdl_id) {
 
 void sdlinput_init(char* mappings) {
   memset(gamepads, 0, sizeof(gamepads));
+#ifdef PANDORY
+  pandory_init();
+#endif
 
   SDL_InitSubSystem(SDL_INIT_GAMECONTROLLER);
 #if !SDL_VERSION_ATLEAST(2, 0, 9)
@@ -445,6 +455,161 @@ void sdlinput_init(char* mappings) {
       add_gamepad(i);
   }
 }
+
+
+#ifdef PANDORY
+/* ---- Pandora DX cabinet: the keys act as TWO virtual Xbox pads (player 1 = pad 0, player 2 = pad 1) -------
+ * Plain keys:  P1: arrows = left stick, A B C D E F = A B X Y LB RB, I = Back.
+ *              P2: PgUp/PgDn/Home/End = left stick, K L M N O P = A B X Y LB RB, 9 = Back.
+ * START is also a shift key (so a cabinet without Select reaches every button): hold your Start and press
+ *   button 1 = left trigger, 2 = right trigger, 3 = left-stick click, 4 = right-stick click, 5 = Back, 6 = Guide,
+ *   direction = D-pad.
+ * A Start tap (pressed and released with no shifted key) is sent as a Start press on release (about 100 ms long).
+ * Holding both Starts for 1.5 s quits the stream. */
+#define PANDORY_QUIT_MS 1500
+#define PANDORY_PAD_MS 100
+#define PANDORY_PADS 2
+enum { PK_NONE, PK_BTN, PK_STICK, PK_DPAD, PK_LT, PK_RT };
+struct pandory_out { signed char n, kind; int val; };
+static GAMEPAD_STATE* pandory_pad[PANDORY_PADS];
+static bool pandory_dirs[PANDORY_PADS][4];   /* stick: up down left right */
+static bool pandory_start[PANDORY_PADS];     /* Start key is down (shift layer) */
+static bool pandory_combo[PANDORY_PADS];     /* a shifted key was used while Start was down */
+static Uint32 pandory_pulse_end[PANDORY_PADS];
+static struct pandory_out pandory_active[SDL_NUM_SCANCODES];
+static Uint32 pandory_chord_since;
+
+static void pandory_send(int n) {
+  GAMEPAD_STATE* g = pandory_pad[n];
+  if (!g) return;
+  g->leftStickX = (pandory_dirs[n][3] ? 32767 : 0) - (pandory_dirs[n][2] ? 32767 : 0);
+  g->leftStickY = (pandory_dirs[n][0] ? 32767 : 0) - (pandory_dirs[n][1] ? 32767 : 0);
+  LiSendMultiControllerEvent(g->id, activeGamepadMask, g->buttons, g->leftTrigger, g->rightTrigger, g->leftStickX, g->leftStickY, g->rightStickX, g->rightStickY);
+}
+
+static void pandory_init(void) {
+  /* Slots 0 and 1 are the cabinet's two players; real controllers plugged in later take the next slots. */
+  for (int n = 0; n < PANDORY_PADS; n++) {
+    gamepads[n].initialized = true;
+    gamepads[n].sdl_id = -1000 - n;
+    gamepads[n].id = n;
+    activeGamepadMask |= (1 << n);
+    sdl_gamepads++;
+    pandory_pad[n] = &gamepads[n];
+  }
+  fprintf(stderr, "[pandory] cabinet keys act as gamepads 0 (player 1) and 1 (player 2); Start = shift layer\n");
+}
+
+/* plain mapping; slot = 0..5 for the six buttons, 0..3 for directions (up down left right) */
+static bool pandory_lookup(SDL_Scancode sc, int* n, int* dir, int* slot, int* special) {
+  static const int btn[6] = { A_FLAG, B_FLAG, X_FLAG, Y_FLAG, LB_FLAG, RB_FLAG };
+  *n = -1; *dir = -1; *slot = -1; *special = 0;
+  switch (sc) {
+  case SDL_SCANCODE_UP: *n = 0; *dir = 0; return true;
+  case SDL_SCANCODE_DOWN: *n = 0; *dir = 1; return true;
+  case SDL_SCANCODE_LEFT: *n = 0; *dir = 2; return true;
+  case SDL_SCANCODE_RIGHT: *n = 0; *dir = 3; return true;
+  case SDL_SCANCODE_A: *n = 0; *slot = 0; return true;
+  case SDL_SCANCODE_B: *n = 0; *slot = 1; return true;
+  case SDL_SCANCODE_C: *n = 0; *slot = 2; return true;
+  case SDL_SCANCODE_D: *n = 0; *slot = 3; return true;
+  case SDL_SCANCODE_E: *n = 0; *slot = 4; return true;
+  case SDL_SCANCODE_F: *n = 0; *slot = 5; return true;
+  case SDL_SCANCODE_I: *n = 0; *special = BACK_FLAG; return true;
+  case SDL_SCANCODE_1: *n = 0; *special = PLAY_FLAG; return true;
+  case SDL_SCANCODE_PAGEUP: *n = 1; *dir = 0; return true;
+  case SDL_SCANCODE_PAGEDOWN: *n = 1; *dir = 1; return true;
+  case SDL_SCANCODE_HOME: *n = 1; *dir = 2; return true;
+  case SDL_SCANCODE_END: *n = 1; *dir = 3; return true;
+  case SDL_SCANCODE_K: *n = 1; *slot = 0; return true;
+  case SDL_SCANCODE_L: *n = 1; *slot = 1; return true;
+  case SDL_SCANCODE_M: *n = 1; *slot = 2; return true;
+  case SDL_SCANCODE_N: *n = 1; *slot = 3; return true;
+  case SDL_SCANCODE_O: *n = 1; *slot = 4; return true;
+  case SDL_SCANCODE_P: *n = 1; *slot = 5; return true;
+  case SDL_SCANCODE_9: *n = 1; *special = BACK_FLAG; return true;
+  case SDL_SCANCODE_2: *n = 1; *special = PLAY_FLAG; return true;
+  default: return false;
+  }
+}
+
+static void pandory_apply(const struct pandory_out* o, bool down) {
+  GAMEPAD_STATE* g = pandory_pad[o->n];
+  switch (o->kind) {
+  case PK_BTN: case PK_DPAD: if (down) g->buttons |= o->val; else g->buttons &= ~o->val; break;
+  case PK_STICK: pandory_dirs[(int)o->n][o->val] = down; break;
+  case PK_LT: g->leftTrigger = down ? 255 : 0; break;
+  case PK_RT: g->rightTrigger = down ? 255 : 0; break;
+  }
+  pandory_send(o->n);
+}
+
+/* returns true when the key was a cabinet key (never forwarded to the host as a keyboard key) */
+static bool pandory_key(SDL_Scancode sc, bool down) {
+  static const int btn[6] = { A_FLAG, B_FLAG, X_FLAG, Y_FLAG, LB_FLAG, RB_FLAG };
+  static const int dpad[4] = { UP_FLAG, DOWN_FLAG, LEFT_FLAG, RIGHT_FLAG };
+  int n, dir, slot, special;
+  if (!pandory_lookup(sc, &n, &dir, &slot, &special)) return false;
+
+  if (!down) {                                   /* release: undo exactly what the press did */
+    if (special == PLAY_FLAG) {
+      bool tap = !pandory_combo[n];
+      pandory_start[n] = false;
+      pandory_chord_since = 0;
+      if (tap) {                                   /* Start tap: press now, release after PANDORY_PAD_MS */
+        pandory_pad[n]->buttons |= PLAY_FLAG;
+        pandory_pulse_end[n] = SDL_GetTicks() + PANDORY_PAD_MS; if (!pandory_pulse_end[n]) pandory_pulse_end[n] = 1;
+        pandory_send(n);
+      }
+    } else if (pandory_active[sc].kind != PK_NONE) {
+      pandory_apply(&pandory_active[sc], false);
+      pandory_active[sc].kind = PK_NONE;
+    }
+    return true;
+  }
+
+  struct pandory_out o;
+  o.n = n; o.kind = PK_NONE; o.val = 0;
+  if (special == PLAY_FLAG) {                    /* Start down: shift layer on, nothing sent yet */
+    pandory_start[n] = true;
+    pandory_combo[n] = false;
+    if (pandory_start[0] && pandory_start[1]) {   /* the quit chord: neither Start is sent when let go */
+      pandory_combo[0] = pandory_combo[1] = true;
+      if (!pandory_chord_since) pandory_chord_since = SDL_GetTicks() | 1;
+    }
+    return true;
+  }
+  if (special) { o.kind = PK_BTN; o.val = special; }
+  else if (pandory_start[n]) {                   /* shifted */
+    pandory_combo[n] = true;
+    if (dir >= 0) { o.kind = PK_DPAD; o.val = dpad[dir]; }
+    else switch (slot) {
+      case 0: o.kind = PK_LT; break;
+      case 1: o.kind = PK_RT; break;
+      case 2: o.kind = PK_BTN; o.val = LS_CLK_FLAG; break;
+      case 3: o.kind = PK_BTN; o.val = RS_CLK_FLAG; break;
+      case 4: o.kind = PK_BTN; o.val = BACK_FLAG; break;
+      default: o.kind = PK_BTN; o.val = SPECIAL_FLAG; break;
+    }
+  } else if (dir >= 0) { o.kind = PK_STICK; o.val = dir; }
+  else { o.kind = PK_BTN; o.val = btn[slot]; }
+  pandory_active[sc] = o;
+  pandory_apply(&o, true);
+  return true;
+}
+
+/* called from the main loop about every 100 ms: ends Start pulses; true = leave the stream */
+bool sdlinput_pandory_tick(void) {
+  Uint32 now = SDL_GetTicks();
+  for (int n = 0; n < PANDORY_PADS; n++)
+    if (pandory_pulse_end[n] && (Sint32)(now - pandory_pulse_end[n]) >= 0) {
+      pandory_pulse_end[n] = 0;
+      pandory_pad[n]->buttons &= ~PLAY_FLAG;
+      pandory_send(n);
+    }
+  return pandory_chord_since && (Uint32)(now - pandory_chord_since) >= PANDORY_QUIT_MS;
+}
+#endif /* PANDORY */
 
 int sdlinput_handle_event(SDL_Window* window, SDL_Event* event) {
   int button = 0;
@@ -495,6 +660,17 @@ int sdlinput_handle_event(SDL_Window* window, SDL_Event* event) {
     return 0;
   case SDL_KEYDOWN:
   case SDL_KEYUP:
+#ifdef PANDORY
+    if (event->key.repeat)
+      return SDL_NOTHING;
+    {
+      bool used = pandory_key(event->key.keysym.scancode, event->type == SDL_KEYDOWN);
+      if (getenv("MOONLIGHT_PROFILE"))
+        fprintf(stderr, "[key] %s %s scancode=%d %s\n", event->type == SDL_KEYDOWN ? "down" : "up  ",
+                SDL_GetScancodeName(event->key.keysym.scancode), (int)event->key.keysym.scancode, used ? "" : "(NOT MAPPED)");
+    }
+    return SDL_NOTHING; /* the cabinet has no keyboard: nothing is typed on the host */
+#endif
     button = vk_for_sdl_scancode(event->key.keysym.scancode);
 
     int modifiers = 0;

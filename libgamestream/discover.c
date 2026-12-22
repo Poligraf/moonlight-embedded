@@ -19,6 +19,7 @@
 
 #include "errors.h"
 
+#ifdef HAVE_AVAHI
 #include <avahi-client/client.h>
 #include <avahi-client/lookup.h>
 
@@ -116,3 +117,9 @@ void gs_discover_server(char* dest, unsigned short* port) {
   if (simple_poll)
     avahi_simple_poll_free(simple_poll);
 }
+#else
+/* Pandory DX build: no avahi/mDNS on the device. The host address must be given. */
+void gs_discover_server(char* dest, unsigned short* port) {
+  gs_error = "mDNS autodiscovery is not available in this build";
+}
+#endif /* HAVE_AVAHI */

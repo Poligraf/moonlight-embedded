@@ -191,13 +191,26 @@ AVFrame* ffmpeg_get_frame(bool native_frame) {
 
 // packets must be decoded in order
 // indata must be inlen + AV_INPUT_BUFFER_PADDING_SIZE in length
+#ifdef PANDORY
+#include <time.h>
+/* decode time per access unit (read by the profile line in sdl.c) */
+volatile long long pandory_dec_us = 0, pandory_dec_max_us = 0; volatile int pandory_dec_n = 0;
+static long long pandory_now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000LL + t.tv_nsec / 1000; }
+#endif
+
 int ffmpeg_decode(unsigned char* indata, int inlen) {
   int err;
 
   pkt->data = indata;
   pkt->size = inlen;
 
+#ifdef PANDORY
+  long long t0 = pandory_now_us();
+#endif
   err = avcodec_send_packet(decoder_ctx, pkt);
+#ifdef PANDORY
+  { long long d = pandory_now_us() - t0; pandory_dec_us += d; pandory_dec_n++; if (d > pandory_dec_max_us) pandory_dec_max_us = d; }
+#endif
   if (err < 0) {
     char errorstring[512];
     av_strerror(err, errorstring, sizeof(errorstring));
