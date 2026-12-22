@@ -27,5 +27,13 @@ Hold your Start and press: button 1 = LT, 2 = RT, 3 = L3, 4 = R3, 5 = Back, 6 = 
 key) is sent as Start on release (100 ms). Both Starts held 1.5 s = leave the stream. Real USB pads become pads 3, 4, ...
 Host test of the logic: `pandory/tests/test_cabinet_input.c`.
 
+## Screens: CRT, VGA 640x480, 720p
+The window is `FULLSCREEN_DESKTOP` (the output's own size, no mode switch). The stream (640x480 by default, set in `moonlight.conf`)
+is scaled by the GPU, aspect kept, bars where the shape differs: 640x480 = 1:1; 1280x720 = 960x720 centred (pillarbox); a smaller
+CRT output = shrunk to fit. `MOONLIGHT_SCALE=fit|integer|stretch` (default `fit`). The start of the log has a line such as
+`display: 1280x720, stream 640x480, fit 1.50x (960x720)`. For a true 16:9 picture on 720p set `width = 1280`, `height = 720` in
+`moonlight.conf` (the cabinet's CPU decode will probably not keep up: unmeasured). Host check: `pandory/tests/scale_test.c`.
+Status: 640x480 / 1280x720 / 720x480 / 320x240 checked in a host build only; nothing tested on the device or a real CRT.
+
 ## Not done / not measured on the device
 Hardware decode (Rockchip MPP: `src/video/rk.c` targets 64-bit boards with DRM atomic planes, not tried), real frame rate.

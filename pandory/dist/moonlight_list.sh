@@ -2,7 +2,7 @@
 # Moonlight launcher for Pandory DX: lists the app names on your PC (put one in moonlight.conf as "app = <name>").
 # Lives in <card>/roms_pandory/scripts/; the game is in <card>/pandory/moonlight/.
 # What it does: loads the USB-Ethernet drivers (pandory/mods or pandory/drivers), gets an IP by DHCP, switches the sound to
-# the USB headphones when an adapter is plugged in, then lists the apps. Everything is logged to moonlight_list.log.
+# the USB headphones when an adapter is plugged in (otherwise the stock card, AUDIODEV=internal), then lists the apps. Everything is logged to moonlight_list.log.
 BIN_NAME="moonlight"
 GAME_DIR=""
 CARD=""
@@ -58,8 +58,17 @@ if ! grep -q ' /etc/asound.conf ' /proc/mounts && [ -x "${CARD}/roms_pandory/scr
     if cat /sys/bus/usb/devices/*:*/bInterfaceClass 2>/dev/null | grep -q '^01$'; then
         echo "audio: starting usb_audio_default" >> "$LOG"
         sh "${CARD}/roms_pandory/scripts/usb_audio_default.sh" >> "$LOG" 2>&1
+        USB_AUDIO=1
     fi
 fi
+if [ -z "$USB_AUDIO" ]; then
+    # no USB audio: play on the stock card (SDL's "default" can be busy: confirmed on the device)
+    [ -x /usr/bin/av_config_hp.sh ] && /usr/bin/av_config_hp.sh --set-playback internal >/dev/null 2>&1
+    amixer cset name='Playback Path' 'HP' >/dev/null 2>&1
+    AUDIODEV=internal; export AUDIODEV
+fi
+HOLD=""; for P in $(fuser /dev/snd/pcmC*p 2>/dev/null); do case "$P" in *[!0-9]*) continue;; esac; HOLD="$HOLD $P($(cat /proc/$P/comm 2>/dev/null))"; done
+echo "audio: /tmp/alsa_device.cfg = $(cat /tmp/alsa_device.cfg 2>/dev/null), AUDIODEV=${AUDIODEV:-unset}, card held by:${HOLD:- nobody}" >> "$LOG"
 
 # --- 3. the stream ---
 ADDR=$(sed -n 's/^address *= *\([^ ]*\).*/\1/p' moonlight.conf | head -1)

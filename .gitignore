@@ -1,1 +1,9 @@
 build/
+build-pandory/
+deps-prefix/
+deps-work/
+*.orig
+*.rej
+__pycache__/
+*.log
+keys/

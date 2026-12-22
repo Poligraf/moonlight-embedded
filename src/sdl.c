@@ -24,6 +24,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include <Limelight.h>
 
@@ -46,7 +47,12 @@ void sdl_init(int width, int height, bool fullscreen) {
     exit(1);
   }
 
+#ifdef PANDORY
+  /* CRT / VGA 640x480 / 720p: take the output's own size (no mode switch); the GPU scales the stream below */
+  fullscreen_flags = fullscreen?SDL_WINDOW_FULLSCREEN_DESKTOP:0;
+#else
   fullscreen_flags = fullscreen?SDL_WINDOW_FULLSCREEN:0;
+#endif
   window = SDL_CreateWindow("Moonlight", SDL_WINDOWPOS_UNDEFINED, SDL_WINDOWPOS_UNDEFINED, width, height, SDL_WINDOW_OPENGL | fullscreen_flags);
   if(!window) {
     fprintf(stderr, "SDL: could not create window - exiting\n");
@@ -69,7 +75,23 @@ void sdl_init(int width, int height, bool fullscreen) {
   {
     SDL_RendererInfo ri;
     if (SDL_GetRendererInfo(renderer, &ri) == 0)
-      fprintf(stderr, "[pandory] video driver=%s renderer=%s window=%dx%d\n", SDL_GetCurrentVideoDriver(), ri.name, width, height);
+      fprintf(stderr, "[pandory] video driver=%s renderer=%s stream=%dx%d\n", SDL_GetCurrentVideoDriver(), ri.name, width, height);
+    int ow = width, oh = height;
+    SDL_GetRendererOutputSize(renderer, &ow, &oh);
+    /* MOONLIGHT_SCALE=fit (default: whole picture, aspect kept, bars) | integer (whole factors only) | stretch (fill) */
+    const char* sm = getenv("MOONLIGHT_SCALE");
+    if (!sm || !*sm) sm = "fit";
+    if (strcmp(sm, "stretch") != 0) {
+      SDL_RenderSetLogicalSize(renderer, width, height);
+      if (strcmp(sm, "integer") == 0 && ow >= width && oh >= height) SDL_RenderSetIntegerScale(renderer, SDL_TRUE);
+    }
+    if (ow >= width && oh >= height && !strcmp(sm, "integer")) {
+      int n = ow / width < oh / height ? ow / width : oh / height;
+      fprintf(stderr, "display: %dx%d, stream %dx%d, integer %dx (%dx%d)\n", ow, oh, width, height, n, n * width, n * height);
+    } else {
+      float f = (float)ow / width < (float)oh / height ? (float)ow / width : (float)oh / height;
+      fprintf(stderr, "display: %dx%d, stream %dx%d, %s %.2fx (%dx%d)\n", ow, oh, width, height, strcmp(sm, "stretch") ? "fit" : "stretch", strcmp(sm, "stretch") ? f : 1.0f, strcmp(sm, "stretch") ? (int)(f * width) : ow, strcmp(sm, "stretch") ? (int)(f * height) : oh);
+    }
   }
 #endif
 

@@ -2,7 +2,7 @@
 # Moonlight launcher for Pandory DX: streams your PC (Sunshine / GeForce Experience) to the cabinet.
 # Lives in <card>/roms_pandory/scripts/; the game is in <card>/pandory/moonlight/.
 # What it does: loads the USB-Ethernet drivers (pandory/mods or pandory/drivers), gets an IP by DHCP, switches the sound to
-# the USB headphones when an adapter is plugged in, then starts the stream. Everything is logged to moonlight.log.
+# the USB headphones when an adapter is plugged in (otherwise the stock card, AUDIODEV=internal), then starts the stream. Everything is logged to moonlight.log.
 BIN_NAME="moonlight"
 GAME_DIR=""
 CARD=""
@@ -58,8 +58,17 @@ if ! grep -q ' /etc/asound.conf ' /proc/mounts && [ -x "${CARD}/roms_pandory/scr
     if cat /sys/bus/usb/devices/*:*/bInterfaceClass 2>/dev/null | grep -q '^01$'; then
         echo "audio: starting usb_audio_default" >> "$LOG"
         sh "${CARD}/roms_pandory/scripts/usb_audio_default.sh" >> "$LOG" 2>&1
+        USB_AUDIO=1
     fi
 fi
+if [ -z "$USB_AUDIO" ]; then
+    # no USB audio: play on the stock card (SDL's "default" can be busy: confirmed on the device)
+    [ -x /usr/bin/av_config_hp.sh ] && /usr/bin/av_config_hp.sh --set-playback internal >/dev/null 2>&1
+    amixer cset name='Playback Path' 'HP' >/dev/null 2>&1
+    AUDIODEV=internal; export AUDIODEV
+fi
+HOLD=""; for P in $(fuser /dev/snd/pcmC*p 2>/dev/null); do case "$P" in *[!0-9]*) continue;; esac; HOLD="$HOLD $P($(cat /proc/$P/comm 2>/dev/null))"; done
+echo "audio: /tmp/alsa_device.cfg = $(cat /tmp/alsa_device.cfg 2>/dev/null), AUDIODEV=${AUDIODEV:-unset}, card held by:${HOLD:- nobody}" >> "$LOG"
 
 # --- 2b. diagnostics: is a bad picture the network, the adapter or the cabinet CPU? (all written to the log) ---
 udpstats() { awk '/^Udp:/{ if(!h){split($0,n," ");h=1}else{split($0,v," "); for(i=2;i<=NF;i++) if(n[i]~/^(InDatagrams|InErrors|RcvbufErrors)$/) printf "udp %s=%s ", n[i], v[i]; print ""}}' /proc/net/snmp; }
@@ -99,6 +108,7 @@ ping -c 5 -q "$ADDR" 2>&1 | tail -3
 net_stats() { { echo "--- $1: $IF counters ---"; ifconfig "$IF" 2>/dev/null | grep -E 'RX packets|TX packets|collisions'; grep '^Udp:' /proc/net/snmp; } >> "$LOG"; }
 net_stats before
 # export SDL_GAMECONTROLLERCONFIG="<GUID>,<name>,a:b0,b:b1,...,platform:Linux,"   # if a USB pad is not a known controller
+# MOONLIGHT_SCALE=fit|integer|stretch picks how the stream fills the screen (CRT / VGA 640x480 / 720p; default fit).
 # MOONLIGHT_PROFILE=1 logs the shown/skipped frame rate every 5 s (set for this test build; remove the line to stop).
 set -- ./"$BIN_NAME" stream -config moonlight.conf "$@"
 HOME="$GAME_DIR" \
